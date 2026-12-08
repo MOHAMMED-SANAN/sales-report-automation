@@ -282,7 +282,7 @@ def create_fast_moving_report(
         "PART NUMBER",
         "BRAND",
         "MAKE",
-        "LAST 3 MONTH SALES HAPPEN",
+        "LAST MONTH SALES HAPPEN QUANTITY",
         "STORE",
         "WH"
     ]
