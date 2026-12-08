@@ -134,12 +134,12 @@ def create_fast_moving_report(
     sales_qty_col = _find_col(
         sales,
         [
-            "LAST 3 MONTHS SALES HAPPEN QUANTITY",
-            "LAST 3 MONTH SALES HAPPEN QUANTITY",
-            "LAST 3 MONTH SALES HAPPEN",
-            "LAST 3 MONTHS SALES",
-            "LAST 3 MONTH SALES",
-            "3 MONTH SALES",
+            "LAST MONTH SALES HAPPEN QUANTITY",
+            "LAST  MONTH SALES HAPPEN QUANTITY",
+            "LAST  MONTH SALES HAPPEN",
+            "LAST  MONTHS SALES",
+            "LAST  MONTH SALES",
+            "LAST MONTH SALES",
             "SALES HAPPEN QUANTITY",
             "SALES QTY",
             "QUANTITY"
