@@ -132,7 +132,7 @@ def generate_store_pick_report(file_path, output_file):
 
         "STORE",
         "Source Document",
-        "Last Updated Date",
+        "Source Document Date",
         "Operation Type",
         "Demand Qty",
         "State",
@@ -242,9 +242,9 @@ def generate_store_pick_report(file_path, output_file):
     # 13. CLEAN LAST UPDATED DATE
     # ========================================================
 
-    master_raw_data["Last Updated Date"] = pd.to_datetime(
+    master_raw_data["Source Document Date"] = pd.to_datetime(
 
-        master_raw_data["Last Updated Date"],
+        master_raw_data["Source Document Date"],
 
         errors="coerce"
 
@@ -727,7 +727,7 @@ def generate_store_pick_report(file_path, output_file):
     valid_dates = (
 
         master_raw_data[
-            "Last Updated Date"
+            "Source Document Date"
         ]
         .dropna()
 
