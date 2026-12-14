@@ -1,5 +1,6 @@
 
 import pandas as pd
+import re
 from openpyxl import Workbook
 from openpyxl.styles import (
     Font,
@@ -10,22 +11,30 @@ from openpyxl.styles import (
 )
 
 
+def normalize_name(value):
+    """Normalize driver names for accurate matching."""
+
+    if pd.isna(value):
+        return ""
+
+    value = str(value).strip().lower()
+    value = re.sub(r"\s+", " ", value)
+    return value
+
+
 def generate_delivery_report(
     input_file,
+    collections_file,
     output_file,
     start_date,
     end_date
 ):
 
     # ==========================================================
-    # READ ORIGINAL EXCEL
+    # 1. READ MAIN EXCEL FILE
     # ==========================================================
 
     df = pd.read_excel(input_file)
-
-    # ==========================================================
-    # REQUIRED COLUMNS
-    # ==========================================================
 
     required_columns = [
         "Showroom",
@@ -42,11 +51,112 @@ def generate_delivery_report(
 
     if missing_columns:
         raise ValueError(
-            "Missing columns: " + ", ".join(missing_columns)
+            "Missing columns in main file: "
+            + ", ".join(missing_columns)
         )
 
     # ==========================================================
-    # CLEAN DATA
+    # 2. READ COLLECTIONS EXCEL FILE
+    # ==========================================================
+
+    collections_df = pd.read_excel(collections_file)
+
+    # Change these names if your second Excel file
+    # uses different column headers.
+
+    driver_column = "DRIVER NAME"
+    collection_column = "COLLECTION"
+
+    if driver_column not in collections_df.columns:
+        raise ValueError(
+            f"Collections file missing column: {driver_column}"
+        )
+
+    # If collection count column is missing,
+    # count each driver record as one collection.
+
+    if collection_column in collections_df.columns:
+
+        collections_df[collection_column] = pd.to_numeric(
+            collections_df[collection_column],
+            errors="coerce"
+        ).fillna(0)
+
+        # Group duplicate driver records
+
+        collections_df["DRIVER KEY"] = (
+            collections_df[driver_column].apply(normalize_name)
+        )
+
+        # Use showroom matching when available in both files
+
+        if (
+            "Showroom" in df.columns
+            and "Showroom" in collections_df.columns
+        ):
+
+            collections_df["SHOWROOM KEY"] = (
+                collections_df["Showroom"].apply(normalize_name)
+            )
+
+            collection_lookup = (
+                collections_df.groupby(
+                    ["SHOWROOM KEY", "DRIVER KEY"]
+                )[collection_column]
+                .sum()
+                .to_dict()
+            )
+
+            use_showroom_match = True
+
+        else:
+
+            collection_lookup = (
+                collections_df.groupby("DRIVER KEY")[collection_column]
+                .sum()
+                .to_dict()
+            )
+
+            use_showroom_match = False
+
+    else:
+
+        # If no numeric collection column exists,
+        # each row is treated as one collection.
+
+        collections_df["DRIVER KEY"] = (
+            collections_df[driver_column].apply(normalize_name)
+        )
+
+        if (
+            "Showroom" in df.columns
+            and "Showroom" in collections_df.columns
+        ):
+
+            collections_df["SHOWROOM KEY"] = (
+                collections_df["Showroom"].apply(normalize_name)
+            )
+
+            collection_lookup = (
+                collections_df.groupby(
+                    ["SHOWROOM KEY", "DRIVER KEY"]
+                ).size().to_dict()
+            )
+
+            use_showroom_match = True
+
+        else:
+
+            collection_lookup = (
+                collections_df.groupby("DRIVER KEY")
+                .size()
+                .to_dict()
+            )
+
+            use_showroom_match = False
+
+    # ==========================================================
+    # 3. CLEAN MAIN DATA
     # ==========================================================
 
     df["Order Updated At"] = pd.to_datetime(
@@ -55,7 +165,12 @@ def generate_delivery_report(
         dayfirst=True
     )
 
-    for col in ["Showroom", "Driver", "Status", "Order Type"]:
+    for col in [
+        "Showroom",
+        "Driver",
+        "Status",
+        "Order Type"
+    ]:
 
         df[col] = (
             df[col]
@@ -66,8 +181,12 @@ def generate_delivery_report(
 
     df["Status"] = df["Status"].str.lower()
 
+    df["DRIVER KEY"] = df["Driver"].apply(normalize_name)
+
+    df["SHOWROOM KEY"] = df["Showroom"].apply(normalize_name)
+
     # ==========================================================
-    # ORDER TYPE CORRECTION
+    # 4. ORDER TYPE CORRECTION
     # ==========================================================
 
     df["Order Type"] = (
@@ -83,12 +202,11 @@ def generate_delivery_report(
     }
 
     df["REPORT ORDER TYPE"] = (
-        df["Order Type"]
-        .map(order_type_mapping)
+        df["Order Type"].map(order_type_mapping)
     )
 
     # ==========================================================
-    # DATE RANGE
+    # 5. DATE RANGE
     # ==========================================================
 
     start_date = pd.Timestamp(start_date)
@@ -100,7 +218,7 @@ def generate_delivery_report(
     )
 
     # ==========================================================
-    # FILTER DELIVERED ORDERS ONLY
+    # 6. FILTER DELIVERED ORDERS
     # ==========================================================
 
     df = df[
@@ -114,14 +232,16 @@ def generate_delivery_report(
     ].copy()
 
     # ==========================================================
-    # SHOWROOM + DRIVER + ORDER TYPE COUNT
+    # 7. SHOWROOM + DRIVER + ORDER TYPE COUNT
     # ==========================================================
 
     report_df = (
         df.groupby(
             [
                 "Showroom",
+                "SHOWROOM KEY",
                 "Driver",
+                "DRIVER KEY",
                 "REPORT ORDER TYPE"
             ]
         )
@@ -138,16 +258,51 @@ def generate_delivery_report(
             report_df[col] = 0
 
     # ==========================================================
-    # TOTAL COUNT
+    # 8. FETCH COLLECTIONS COUNT
+    # ==========================================================
+
+    def get_collection(row):
+
+        driver_key = row["DRIVER KEY"]
+
+        if use_showroom_match:
+
+            showroom_key = row["SHOWROOM KEY"]
+
+            return collection_lookup.get(
+                (showroom_key, driver_key),
+                0
+            )
+
+        return collection_lookup.get(driver_key, 0)
+
+    if not report_df.empty:
+
+        report_df["COLLECTION"] = report_df.apply(
+            get_collection,
+            axis=1
+        )
+
+    else:
+
+        report_df["COLLECTION"] = 0
+
+    report_df["COLLECTION"] = (
+        report_df["COLLECTION"].fillna(0).astype(int)
+    )
+
+    # ==========================================================
+    # 9. TOTAL COUNT
     # ==========================================================
 
     report_df["COUNT"] = (
-        report_df["PURCHASE ORDER"]
+        report_df["COLLECTION"]
+        + report_df["PURCHASE ORDER"]
         + report_df["SALES ORDER"]
     )
 
     # ==========================================================
-    # SORT
+    # 10. SORT
     # ==========================================================
 
     report_df = (
@@ -160,7 +315,7 @@ def generate_delivery_report(
     )
 
     # ==========================================================
-    # CREATE EXCEL WORKBOOK
+    # 11. CREATE EXCEL WORKBOOK
     # ==========================================================
 
     wb = Workbook()
@@ -168,7 +323,7 @@ def generate_delivery_report(
     wb.remove(wb.active)
 
     # ==========================================================
-    # STYLES
+    # 12. STYLES
     # ==========================================================
 
     blue_fill = PatternFill(
@@ -193,17 +348,19 @@ def generate_delivery_report(
         bottom=black_side
     )
 
+    # UPDATED HEADERS
+
     headers = [
         "SL NO",
         "DRIVER NAME",
-        "VEHICLE",
+        "COLLECTION",
         "PURCHASE ORDER",
         "SALES ORDER",
         "COUNT"
     ]
 
     # ==========================================================
-    # CREATE SEPARATE SHEET FOR EACH SHOWROOM
+    # 13. CREATE SEPARATE SHEET FOR EACH SHOWROOM
     # ==========================================================
 
     if report_df.empty:
@@ -249,7 +406,7 @@ def generate_delivery_report(
         ws = wb.create_sheet(title=sheet_name)
 
         # ======================================================
-        # HEADERS
+        # 14. HEADERS
         # ======================================================
 
         for col_num, header in enumerate(headers, start=1):
@@ -270,44 +427,61 @@ def generate_delivery_report(
             )
 
         # ======================================================
-        # DRIVER-WISE DATA
+        # 15. DRIVER-WISE DATA
         # ======================================================
 
         excel_row = 2
 
         sl_no = 1
 
+        collection_total = 0
         purchase_total = 0
         sales_total = 0
 
         for _, row in group.iterrows():
+
+            collection_count = int(row["COLLECTION"])
 
             purchase_count = int(row["PURCHASE ORDER"])
 
             sales_count = int(row["SALES ORDER"])
 
             total_count = (
-                purchase_count + sales_count
+                collection_count
+                + purchase_count
+                + sales_count
             )
+
+            collection_total += collection_count
 
             purchase_total += purchase_count
 
             sales_total += sales_count
 
-            # Show blank instead of zero
+            # Blank instead of zero
+
+            collection_display = (
+                collection_count
+                if collection_count != 0
+                else ""
+            )
 
             purchase_display = (
-                purchase_count if purchase_count != 0 else ""
+                purchase_count
+                if purchase_count != 0
+                else ""
             )
 
             sales_display = (
-                sales_count if sales_count != 0 else ""
+                sales_count
+                if sales_count != 0
+                else ""
             )
 
             values = [
                 sl_no,
                 row["Driver"],
-                "",
+                collection_display,
                 purchase_display,
                 sales_display,
                 total_count
@@ -338,27 +512,37 @@ def generate_delivery_report(
             sl_no += 1
 
         # ======================================================
-        # TOTAL ROW
+        # 16. TOTAL ROW
         # ======================================================
 
         total_count = (
-            purchase_total + sales_total
+            collection_total
+            + purchase_total
+            + sales_total
         )
 
-        # Blank if total purchase/sales is zero
+        collection_total_display = (
+            collection_total
+            if collection_total != 0
+            else ""
+        )
 
         purchase_total_display = (
-            purchase_total if purchase_total != 0 else ""
+            purchase_total
+            if purchase_total != 0
+            else ""
         )
 
         sales_total_display = (
-            sales_total if sales_total != 0 else ""
+            sales_total
+            if sales_total != 0
+            else ""
         )
 
         total_values = [
             "Total",
             "",
-            "",
+            collection_total_display,
             purchase_total_display,
             sales_total_display,
             total_count
@@ -385,18 +569,18 @@ def generate_delivery_report(
             )
 
         # ======================================================
-        # COLUMN WIDTHS
+        # 17. COLUMN WIDTHS
         # ======================================================
 
         ws.column_dimensions["A"].width = 14
         ws.column_dimensions["B"].width = 40
-        ws.column_dimensions["C"].width = 25
+        ws.column_dimensions["C"].width = 22
         ws.column_dimensions["D"].width = 30
         ws.column_dimensions["E"].width = 25
         ws.column_dimensions["F"].width = 14
 
         # ======================================================
-        # ROW HEIGHTS
+        # 18. ROW HEIGHTS
         # ======================================================
 
         ws.row_dimensions[1].height = 28
@@ -406,13 +590,13 @@ def generate_delivery_report(
             ws.row_dimensions[row_number].height = 26
 
         # ======================================================
-        # FREEZE HEADER
+        # 19. FREEZE HEADER
         # ======================================================
 
         ws.freeze_panes = "A2"
 
     # ==========================================================
-    # SAVE REPORT
+    # 20. SAVE REPORT
     # ==========================================================
 
     wb.save(output_file)
@@ -420,3 +604,16 @@ def generate_delivery_report(
     print("Delivery Report Generated Successfully!")
 
     print("Output File:", output_file)
+
+
+# ==============================================================
+# 21. RUN THE FUNCTION
+# ==============================================================
+
+generate_delivery_report(
+    input_file="Main_Report.xlsx",
+    collections_file="Collections.xlsx",
+    output_file="Final_Delivery_Report.xlsx",
+    start_date="01-12-2026",
+    end_date="14-12-2026"
+)
